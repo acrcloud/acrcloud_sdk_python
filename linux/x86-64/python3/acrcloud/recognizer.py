@@ -2,14 +2,14 @@
 # -*- coding:utf-8 -*-
 
 import sys, time, json, base64, hmac, hashlib
-import urllib.request
-import urllib.parse
 import datetime
+
+import requests
 
 import acrcloud_extr_tool
 
 '''
-Copyright 2015 ACRCloud Recognizer v1.0.11
+Copyright 2015 ACRCloud Recognizer v1.0.13
 
 This module can recognize ACRCloud by most of audio/video file. 
         Audio: mp3, wav, m4a, flac, aac, amr, ape, ogg ...
@@ -17,7 +17,7 @@ This module can recognize ACRCloud by most of audio/video file.
 
 Example:
     config = {
-        'host':'ap-southeast-1.api.acrcloud.com',
+        'host':'identify-eu-west-1.acrcloud.com',
         'access_key':'XXXXXXXX',
         'access_secret':'XXXXXXXX',
         'timeout':5
@@ -40,10 +40,11 @@ class ACRCloudRecognizeType:
 
 
 class ACRCloudRecognizer:
+    # Create it once and reuse it, it is thread-safe and reuses connections.
+    # If you use multiple processes, create it in the child process (after fork).
     def __init__(self, config):
         self.config = config
-        self.ii = 1
-        self.host = config.get('host', 'ap-southeast-1.api.acrcloud.com')
+        self.host = config.get('host', 'identify-eu-west-1.acrcloud.com')
         self.endpoint = config.get('endpoint', '/v1/identify')
         self.query_type = config.get('query_type', 'fingerprint')
         self.access_key = config.get('access_key')
@@ -64,49 +65,19 @@ class ACRCloudRecognizer:
         if self.debug:
             acrcloud_extr_tool.set_debug()
 
+        # Connection pool of this recognizer, keeps up to pool_maxsize idle connections.
+        self.pool_maxsize = config.get('pool_maxsize', 100)
+        self._session = requests.Session()
+        self._session.mount('https://', requests.adapters.HTTPAdapter(pool_maxsize=self.pool_maxsize))
+
     def post_multipart(self, url, fields, files, timeout):
-        content_type, body = self.encode_multipart_formdata(fields, files)
-
-        if not content_type and not body:
-            return ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.HTTP_ERROR_CODE,
-                                                       'encode_multipart_formdata error')
-
         try:
-            req = urllib.request.Request(url, data=body)
-            req.add_header('Content-Type', content_type)
-            req.add_header('Referer', url)
-            resp = urllib.request.urlopen(req, timeout=timeout)
-            ares = resp.read().decode('utf8')
-            return ares
+            files = {k: (k, v, 'application/octet-stream') for k, v in files.items()}
+            resp = self._session.post(url, data=fields, files=files, headers={'Referer': url}, timeout=timeout)
+            resp.raise_for_status()
+            return resp.content.decode('utf8')
         except Exception as e:
             return ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.HTTP_ERROR_CODE, str(e))
-
-    def encode_multipart_formdata(self, fields, files):
-        try:
-            boundary = "*****2016.05.27.acrcloud.rec.copyright." + str(time.time()) + "*****"
-            CRLF = '\r\n'
-            L = []
-            for (key, value) in list(fields.items()):
-                L.append('--' + boundary)
-                L.append('Content-Disposition: form-data; name="%s"' % key)
-                L.append('')
-                L.append(value)
-
-            body = bytes(CRLF.join(L), encoding='utf-8')
-
-            for (key, value) in list(files.items()):
-                L = []
-                L.append(CRLF + '--' + boundary)
-                L.append('Content-Disposition: form-data; name="%s"; filename="%s"' % (key, key))
-                L.append('Content-Type: application/octet-stream')
-                L.append(CRLF)
-                body = body + CRLF.join(L).encode('ascii') + value
-            body = body + (CRLF + '--' + boundary + '--' + CRLF + CRLF).encode('ascii')
-            content_type = 'multipart/form-data; boundary=%s' % boundary
-            return content_type, body
-        except Exception as e:
-            print('encode_multipart_formdata error' + str(e))
-        return None, None
 
     def do_recogize(self, host, query_data, query_type, access_key, access_secret, timeout=5, user_params=None):
         http_method = "POST"
@@ -155,8 +126,6 @@ class ACRCloudRecognizer:
         return res
 
     def recognize_audio(self, file_path, start_seconds=0, rec_length=10, user_params=None, audio_type=1):
-        if user_params is None:
-            user_params = {}
         try:
             if audio_type != 0:
                 audio_type = 1
@@ -173,8 +142,6 @@ class ACRCloudRecognizer:
         return res
 
     def recognize_audio_buffer(self, file_buffer, start_seconds=0, rec_length=10, user_params=None, audio_type=1):
-        if user_params is None:
-            user_params = {}
         try:
             if audio_type != 0:
                 audio_type = 1
@@ -191,8 +158,6 @@ class ACRCloudRecognizer:
         return res
 
     def recognize_by_file(self, file_path, start_seconds, rec_length=10, user_params=None):
-        if user_params is None:
-            user_params = {}
         try:
             query_data = {}
             if (self.recognize_type == ACRCloudRecognizeType.ACR_OPT_REC_AUDIO or
@@ -215,15 +180,13 @@ class ACRCloudRecognizer:
                                    self.timeout, user_params)
             try:
                 json.loads(res)
-            except Exception as e:
+            except Exception:
                 res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.JSON_ERROR_CODE, str(res))
         except Exception as e:
             res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.UNKNOW_ERROR_CODE, str(e))
         return res
 
     def recognize_by_filebuffer(self, file_buffer, start_seconds, rec_length=10, user_params=None):
-        if user_params is None:
-            user_params = {}
         try:
             query_data = {}
             if (self.recognize_type == ACRCloudRecognizeType.ACR_OPT_REC_AUDIO or
@@ -246,15 +209,13 @@ class ACRCloudRecognizer:
                                    self.timeout, user_params)
             try:
                 json.loads(res)
-            except Exception as e:
+            except Exception:
                 res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.JSON_ERROR_CODE, str(res))
         except Exception as e:
             res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.UNKNOW_ERROR_CODE, str(e))
         return res
 
     def recognize_by_fpbuffer(self, fp_buffer, start_seconds=0, rec_length=10, user_params=None):
-        if user_params is None:
-            user_params = {}
         try:
             query_data = {}
             if (self.recognize_type == ACRCloudRecognizeType.ACR_OPT_REC_AUDIO or
@@ -266,7 +227,7 @@ class ACRCloudRecognizer:
                                    self.timeout, user_params)
             try:
                 json.loads(res)
-            except Exception as e:
+            except Exception:
                 res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.JSON_ERROR_CODE, str(res))
         except Exception as e:
             res = ACRCloudStatusCode.get_result_error(ACRCloudStatusCode.UNKNOW_ERROR_CODE, str(e))
@@ -277,7 +238,7 @@ class ACRCloudRecognizer:
         try:
             duration_ms = acrcloud_extr_tool.get_duration_ms_by_file(file_path)
             return duration_ms
-        except Exception as e:
+        except Exception:
             return 0
 
     @staticmethod
@@ -285,7 +246,7 @@ class ACRCloudRecognizer:
         try:
             duration_ms = acrcloud_extr_tool.get_duration_ms_by_filebuffer(file_buffer)
             return duration_ms
-        except Exception as e:
+        except Exception:
             return 0
 
     @staticmethod
@@ -293,7 +254,7 @@ class ACRCloudRecognizer:
         try:
             duration_ms = acrcloud_extr_tool.get_duration_ms_by_fpbuffer(fp_buffer)
             return duration_ms
-        except Exception as e:
+        except Exception:
             return 0
 
 
@@ -326,7 +287,7 @@ class ACRCloudStatusCode:
 
 if __name__ == '__main__':
     config = {
-        'host': 'ap-southeast-1.api.acrcloud.com',
+        'host': 'identify-eu-west-1.acrcloud.com',
         'access_key': 'XXXXXXXX',
         'access_secret': 'XXXXXXXX',
         'timeout': 5
